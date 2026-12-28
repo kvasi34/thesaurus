@@ -140,6 +140,13 @@ impl Executor {
         }
     }
 
+    pub(super) fn incr(&self, key: &str) -> RespValue {
+        match self.store.get_string(key) {
+            Ok(_) => RespValue::Integer(self.store.incr(key)),
+            Err(e) => RespValue::SimpleError(e.to_string()),
+        }
+    }
+
     pub(super) fn digest(&self, key: &str) -> RespValue {
         match self.store.get_string(key) {
             Ok(Some(s)) => RespValue::BulkString(Some(format!("{:016x}", Self::digest_value(&s)))),

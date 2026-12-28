@@ -29,6 +29,12 @@ impl Store {
         }
     }
 
+    /// Increments the number stored at key by a certain value (default is one).
+    /// If the key does not exist, it is set to 0 before performing the operation.
+    pub fn incr_by(&self, key: &str, delta: i32) -> Result<Option<String>, StoreError> { // Should delta be i32? -0
+
+    }
+
     /// Returns the values of all specified keys. For every key that does not hold a string value
     /// or does not exist, `None` is returned. Because of this, the operation never fails.
     pub fn mget(&self, keys: &[String]) -> Vec<Option<String>> {

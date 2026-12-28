@@ -35,17 +35,17 @@ pub enum FlushMode {
 /// Command parsed from raw TCP client input.
 #[derive(Debug, PartialEq)]
 pub enum Command {
-    /// Ping the server to check if it is alive.
+    /// Pings the server to check if it is alive.
     Ping { message: Option<String> },
-    /// Get the value for a key.
+    /// Gets the value for a key.
     Get { key: String },
-    /// Set a key-value pair.
+    /// Sets a key-value pair.
     Set {
         key: String,
         value: String,
         condition: Option<SetCondition>,
         expiry: Option<SetExpiry>,
-        /// Return the previous value as part of the SET response.
+        /// Returns the previous value as part of the SET response.
         get: bool,
     },
     /// Deletes a key-value pair.
@@ -60,6 +60,8 @@ pub enum Command {
     MSet { items: Vec<(String, String)> },
     /// Returns the length of the string value stored at key.
     StrLen { key: String },
+    /// Increments the number stored at key by one.
+    Incr { key: String },
     /// Prepends one or more elements to a list, creating the key if it does not exist.
     LPush { key: String, elements: Vec<String> },
     /// Appends one or more elements to a list, creating the key if it does not exist.
@@ -183,6 +185,7 @@ impl Command {
             "MGET" => Command::parse_keys_command(args, |keys| Command::MGet { keys }),
             "MSET" => Command::parse_mset_command(args),
             "STRLEN" => Command::parse_key_command(args, |key| Command::StrLen { key }),
+            "INCR" => Command::parse_key_command(args, |key| Command::Incr { key }),
             "LPUSH" => Command::parse_key_with_elements_command(args, |key, elements| {
                 Command::LPush { key, elements }
             }),
@@ -249,6 +252,7 @@ impl Command {
                 | Command::Delete { .. }
                 | Command::GetDel { .. }
                 | Command::MSet { .. }
+                | Command::Incr { .. }
                 | Command::LPush { .. }
                 | Command::RPush { .. }
                 | Command::LPushX { .. }

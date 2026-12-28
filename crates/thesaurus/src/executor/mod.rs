@@ -54,6 +54,7 @@ impl Executor {
             Command::MGet { keys } => self.mget(keys),
             Command::MSet { items } => self.mset(items),
             Command::StrLen { key } => self.strlen(key),
+            Command::Incr { key } => self.incr(key),
             Command::LPush { key, elements } => self.lpush(key, elements),
             Command::RPush { key, elements } => self.rpush(key, elements),
             Command::LPushX { key, elements } => self.lpushx(key, elements),

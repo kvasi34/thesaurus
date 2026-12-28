@@ -92,6 +92,10 @@ pub enum StoreError {
     OutOfIndex,
     /// The key does not match any key in the store.
     NoSuchKey,
+    /// The key is not an integer.
+    NotAnInteger,
+    /// Integer overflow.
+    Overflow,
 }
 
 impl fmt::Display for StoreError {
@@ -103,6 +107,8 @@ impl fmt::Display for StoreError {
             ),
             Self::OutOfIndex => write!(f, "ERR index out of range"),
             Self::NoSuchKey => write!(f, "ERR No such key"),
+            Self::NotAnInteger => write!(f, "ERR value is not an integer or out of range"),
+            Self::Overflow => write!(f, "ERR value is not an integer or out of range"),
         }
     }
 }
