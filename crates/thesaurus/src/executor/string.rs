@@ -141,8 +141,8 @@ impl Executor {
     }
 
     pub(super) fn incr(&self, key: &str) -> RespValue {
-        match self.store.get_string(key) {
-            Ok(_) => RespValue::Integer(self.store.incr(key)),
+        match self.store.incr_by(key, 1) {
+            Ok(n) => RespValue::Integer(n),
             Err(e) => RespValue::SimpleError(e.to_string()),
         }
     }
@@ -339,5 +339,112 @@ mod tests {
         let ex = executor();
         ex.sadd("set", &keys(&["x"]));
         assert!(matches!(ex.strlen("set"), RespValue::SimpleError(_)));
+    }
+
+    // incr
+    #[test]
+    fn test_incr_missing_key_returns_one() {
+        let ex = executor();
+        assert_eq!(ex.incr("a"), RespValue::Integer(1));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("1".to_string())));
+    }
+
+    #[test]
+    fn test_incr_increments_existing_value() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.incr("a"), RespValue::Integer(11));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("11".to_string())));
+    }
+
+    #[test]
+    fn test_incr_repeated_calls_accumulate() {
+        let ex = executor();
+        assert_eq!(ex.incr("a"), RespValue::Integer(1));
+        assert_eq!(ex.incr("a"), RespValue::Integer(2));
+        assert_eq!(ex.incr("a"), RespValue::Integer(3));
+    }
+
+    #[test]
+    fn test_incr_negative_value_can_reach_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "-1");
+        assert_eq!(ex.incr("a"), RespValue::Integer(0));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
+    fn test_incr_result_is_readable_with_get() {
+        let ex = executor();
+        ex.store.set_string("a", "41");
+        assert_eq!(ex.incr("a"), RespValue::Integer(42));
+        assert_eq!(ex.get("a"), bulk("42"));
+    }
+
+    #[test]
+    fn test_incr_preserves_ttl() {
+        let ex = executor();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        ex.store.set_string("a", "10");
+        ex.store.set_ttl("a", deadline);
+        assert_eq!(ex.incr("a"), RespValue::Integer(11));
+        assert_eq!(ex.store.get_ttl("a"), Some(deadline));
+    }
+
+    #[test]
+    fn test_incr_expired_key_restarts_from_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        ex.store
+            .set_ttl("a", Instant::now() - Duration::from_secs(1));
+        assert_eq!(ex.incr("a"), RespValue::Integer(1));
+        assert_eq!(ex.store.get_ttl("a"), None);
+    }
+
+    #[test]
+    fn test_incr_returns_not_an_integer_error_on_non_numeric_value() {
+        let ex = executor();
+        ex.store.set_string("a", "hello");
+        assert_eq!(
+            ex.incr("a"),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+        assert_eq!(ex.store.get_string("a"), Ok(Some("hello".to_string())));
+    }
+
+    #[test]
+    fn test_incr_returns_not_an_integer_error_on_out_of_range_value() {
+        let ex = executor();
+        ex.store.set_string("a", "9223372036854775808");
+        assert_eq!(
+            ex.incr("a"),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+    }
+
+    #[test]
+    fn test_incr_returns_overflow_error_on_max_value() {
+        let ex = executor();
+        ex.store.set_string("a", "9223372036854775807");
+        assert_eq!(
+            ex.incr("a"),
+            RespValue::SimpleError("ERR increment or decrement would overflow".to_string())
+        );
+        assert_eq!(
+            ex.store.get_string("a"),
+            Ok(Some("9223372036854775807".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_incr_returns_wrongtype_on_non_string_key() {
+        let ex = executor();
+        ex.sadd("set", &keys(&["x"]));
+        assert_eq!(
+            ex.incr("set"),
+            RespValue::SimpleError(
+                "WRONGTYPE Operation against a key holding the wrong kind of value".to_string()
+            )
+        );
     }
 }

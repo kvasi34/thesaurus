@@ -765,6 +765,194 @@ async fn test_strlen_wrong_arity() {
 }
 
 #[tokio::test]
+async fn test_incr_missing_key() {
+    let addr = start_handler().await;
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    // INCR counter — a missing key is treated as 0
+    client
+        .write_all(b"*2\r\n$4\r\nINCR\r\n$7\r\ncounter\r\n")
+        .await
+        .unwrap();
+
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert_eq!(response, RespValue::Integer(1));
+}
+
+#[tokio::test]
+async fn test_incr_existing_key() {
+    let addr = start_handler().await;
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    // SET foo 10
+    client
+        .write_all(b"*3\r\n$3\r\nSET\r\n$3\r\nfoo\r\n$2\r\n10\r\n")
+        .await
+        .unwrap();
+    resp2::decode_async(&mut client).await.unwrap();
+
+    // INCR foo
+    client
+        .write_all(b"*2\r\n$4\r\nINCR\r\n$3\r\nfoo\r\n")
+        .await
+        .unwrap();
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert_eq!(response, RespValue::Integer(11));
+
+    // GET foo — the new value is stored as a string
+    client
+        .write_all(b"*2\r\n$3\r\nGET\r\n$3\r\nfoo\r\n")
+        .await
+        .unwrap();
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert_eq!(response, RespValue::BulkString(Some("11".to_string())));
+}
+
+#[tokio::test]
+async fn test_incr_repeated_calls_accumulate() {
+    let addr = start_handler().await;
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    for expected in 1..=3 {
+        // INCR counter
+        client
+            .write_all(b"*2\r\n$4\r\nINCR\r\n$7\r\ncounter\r\n")
+            .await
+            .unwrap();
+        let response = resp2::decode_async(&mut client).await.unwrap();
+        assert_eq!(response, RespValue::Integer(expected));
+    }
+}
+
+#[tokio::test]
+async fn test_incr_non_integer_value() {
+    let store = Store::new();
+    store.set_string("foo", "hello");
+
+    let addr = start_handler_with_store(store).await;
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    // INCR foo
+    client
+        .write_all(b"*2\r\n$4\r\nINCR\r\n$3\r\nfoo\r\n")
+        .await
+        .unwrap();
+
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert_eq!(
+        response,
+        RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+    );
+}
+
+#[tokio::test]
+async fn test_incr_overflow() {
+    let store = Store::new();
+    store.set_string("foo", "9223372036854775807");
+
+    let addr = start_handler_with_store(store).await;
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    // INCR foo — i64::MAX + 1 overflows
+    client
+        .write_all(b"*2\r\n$4\r\nINCR\r\n$3\r\nfoo\r\n")
+        .await
+        .unwrap();
+
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert_eq!(
+        response,
+        RespValue::SimpleError("ERR increment or decrement would overflow".to_string())
+    );
+}
+
+#[tokio::test]
+async fn test_incr_preserves_ttl() {
+    use std::time::{Duration, Instant};
+    let store = Store::new();
+    store.set_string("foo", "10");
+    store.set_ttl("foo", Instant::now() + Duration::from_secs(60));
+
+    let addr = start_handler_with_store(store).await;
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    // INCR foo
+    client
+        .write_all(b"*2\r\n$4\r\nINCR\r\n$3\r\nfoo\r\n")
+        .await
+        .unwrap();
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert_eq!(response, RespValue::Integer(11));
+
+    // TTL foo — the expiry set before INCR must still be there
+    client
+        .write_all(b"*2\r\n$3\r\nTTL\r\n$3\r\nfoo\r\n")
+        .await
+        .unwrap();
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert!(
+        matches!(response, RespValue::Integer(t) if t > 0),
+        "expected a positive TTL, got {:?}",
+        response
+    );
+}
+
+#[tokio::test]
+async fn test_incr_expired_key() {
+    use std::time::{Duration, Instant};
+    let store = Store::new();
+    store.set_string("foo", "10");
+    store.set_ttl("foo", Instant::now() - Duration::from_secs(1));
+
+    let addr = start_handler_with_store(store).await;
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    // INCR foo — an expired key is treated as missing
+    client
+        .write_all(b"*2\r\n$4\r\nINCR\r\n$3\r\nfoo\r\n")
+        .await
+        .unwrap();
+
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert_eq!(response, RespValue::Integer(1));
+}
+
+#[tokio::test]
+async fn test_incr_non_string_key() {
+    let addr = start_handler().await;
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    client
+        .write_all(b"*3\r\n$5\r\nRPUSH\r\n$6\r\nmylist\r\n$1\r\na\r\n")
+        .await
+        .unwrap();
+    resp2::decode_async(&mut client).await.unwrap();
+
+    // INCR mylist
+    client
+        .write_all(b"*2\r\n$4\r\nINCR\r\n$6\r\nmylist\r\n")
+        .await
+        .unwrap();
+
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert_eq!(
+        response,
+        RespValue::SimpleError(WRONGTYPE_ERROR.to_string())
+    );
+}
+
+#[tokio::test]
+async fn test_incr_wrong_arity() {
+    let addr = start_handler().await;
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    client.write_all(b"*1\r\n$4\r\nINCR\r\n").await.unwrap();
+
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert!(matches!(response, RespValue::SimpleError(_)));
+}
+
+#[tokio::test]
 async fn test_exists_existing_key() {
     let store = Store::new();
     store.set_string("key1", "Hello");
@@ -1951,6 +2139,45 @@ async fn test_successful_write_cmd_written_to_aof() {
     let mut reader = std::io::BufReader::new(aof_bytes.as_slice());
     assert!(resp2::decode(&mut reader).is_ok(), "AOF should contain SET");
     assert!(resp2::decode(&mut reader).is_ok(), "AOF should contain DEL");
+}
+
+#[tokio::test]
+async fn test_incr_returning_zero_written_to_aof() {
+    let dir = tempfile::tempdir().unwrap();
+    let aof_path = dir.path().join("appendonly.aof");
+    let aof_writer = AofWriter::new(&aof_path, AppendFSyncMode::No).unwrap();
+    let (addr, handle) = start_handler_with_aof(aof_writer).await;
+
+    let mut client = BufReader::new(TcpStream::connect(addr).await.unwrap());
+
+    client
+        .write_all(b"*3\r\n$3\r\nSET\r\n$7\r\ncounter\r\n$2\r\n-1\r\n")
+        .await
+        .unwrap();
+    resp2::decode_async(&mut client).await.unwrap();
+
+    // INCR from -1 returns Integer(0) — a real change, so it must be written to the AOF
+    client
+        .write_all(b"*2\r\n$4\r\nINCR\r\n$7\r\ncounter\r\n")
+        .await
+        .unwrap();
+    let response = resp2::decode_async(&mut client).await.unwrap();
+    assert_eq!(response, RespValue::Integer(0));
+
+    drop(client);
+    handle.await.unwrap();
+
+    let aof_bytes = std::fs::read(&aof_path).unwrap();
+    let mut reader = std::io::BufReader::new(aof_bytes.as_slice());
+    assert!(resp2::decode(&mut reader).is_ok(), "AOF should contain SET");
+    assert_eq!(
+        resp2::decode(&mut reader).unwrap(),
+        RespValue::Array(Some(vec![
+            RespValue::BulkString(Some("INCR".to_string())),
+            RespValue::BulkString(Some("counter".to_string())),
+        ])),
+        "AOF should contain INCR"
+    );
 }
 
 #[tokio::test]

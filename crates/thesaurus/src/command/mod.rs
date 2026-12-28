@@ -272,6 +272,28 @@ impl Command {
         )
     }
 
+    /// Returns `true` if an `Integer(0)` reply from this command means the store was left unchanged
+    /// (e.g. DEL or EXPIRE on a missing key), so the command does not need to be appended to the AOF log.
+    ///
+    /// This is an allowlist: commands not listed here, such as INCR, where 0 is a real result,
+    /// are always appended on success.
+    pub fn is_noop_on_zero_reply(&self) -> bool {
+        matches!(
+            self,
+            Command::Delete { .. }
+                | Command::LPushX { .. }
+                | Command::RPushX { .. }
+                | Command::SAdd { .. }
+                | Command::SMove { .. }
+                | Command::SRem { .. }
+                | Command::Persist { .. }
+                | Command::Expire { .. }
+                | Command::PExpire { .. }
+                | Command::ExpireAt { .. }
+                | Command::PExpireAt { .. }
+        )
+    }
+
     /// Helper function to parse the arguments of a PING command into a `Command::Ping` struct.
     fn parse_ping_command(args: &[RespValue]) -> Result<Self, HandlerError> {
         if args.len() == 1 {
@@ -706,6 +728,41 @@ mod tests {
     #[test]
     fn test_from_resp2_strlen_wrong_arity() {
         let cmd = Command::from_resp2(&create_cmd_resp_msg(&["STRLEN", "foo", "bar"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 2,
+                got: 3
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incr() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR", "foo"]));
+        assert_eq!(
+            cmd.unwrap(),
+            Command::Incr {
+                key: "foo".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incr_missing_key() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 2,
+                got: 1
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incr_wrong_arity() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR", "foo", "bar"]));
         assert_eq!(
             cmd.err().unwrap(),
             HandlerError::WrongArity {
@@ -1807,5 +1864,53 @@ mod tests {
                 got: 3
             }
         );
+    }
+
+    // is_noop_on_zero_reply
+    #[test]
+    fn test_is_noop_on_zero_reply_for_commands_where_zero_means_unchanged() {
+        for args in [
+            &["DEL", "k"][..],
+            &["LPUSHX", "k", "v"],
+            &["RPUSHX", "k", "v"],
+            &["SADD", "k", "m"],
+            &["SMOVE", "src", "dst", "m"],
+            &["SREM", "k", "m"],
+            &["PERSIST", "k"],
+            &["EXPIRE", "k", "60"],
+            &["PEXPIRE", "k", "60000"],
+            &["EXPIREAT", "k", "4102444800"],
+            &["PEXPIREAT", "k", "4102444800000"],
+        ] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(args)).unwrap();
+            assert!(
+                cmd.is_noop_on_zero_reply(),
+                "{} should be a no-op on 0",
+                args[0]
+            );
+        }
+    }
+
+    #[test]
+    fn test_is_noop_on_zero_reply_false_for_incr() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR", "k"])).unwrap();
+        assert!(!cmd.is_noop_on_zero_reply());
+    }
+
+    #[test]
+    fn test_is_noop_on_zero_reply_false_for_commands_without_zero_reply() {
+        for args in [
+            &["SET", "k", "v"][..],
+            &["LPUSH", "k", "v"],
+            &["FLUSHDB"],
+            &["GET", "k"],
+        ] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(args)).unwrap();
+            assert!(
+                !cmd.is_noop_on_zero_reply(),
+                "{} should not be a no-op on 0",
+                args[0]
+            );
+        }
     }
 }

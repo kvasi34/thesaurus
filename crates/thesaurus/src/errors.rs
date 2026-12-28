@@ -108,7 +108,7 @@ impl fmt::Display for StoreError {
             Self::OutOfIndex => write!(f, "ERR index out of range"),
             Self::NoSuchKey => write!(f, "ERR No such key"),
             Self::NotAnInteger => write!(f, "ERR value is not an integer or out of range"),
-            Self::Overflow => write!(f, "ERR value is not an integer or out of range"),
+            Self::Overflow => write!(f, "ERR increment or decrement would overflow"),
         }
     }
 }
