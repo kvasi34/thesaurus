@@ -147,6 +147,13 @@ impl Executor {
         }
     }
 
+    pub(super) fn decr(&self, key: &str) -> RespValue {
+        match self.store.incr_by(key, -1) {
+            Ok(n) => RespValue::Integer(n),
+            Err(e) => RespValue::SimpleError(e.to_string()),
+        }
+    }
+
     pub(super) fn digest(&self, key: &str) -> RespValue {
         match self.store.get_string(key) {
             Ok(Some(s)) => RespValue::BulkString(Some(format!("{:016x}", Self::digest_value(&s)))),
@@ -442,6 +449,117 @@ mod tests {
         ex.sadd("set", &keys(&["x"]));
         assert_eq!(
             ex.incr("set"),
+            RespValue::SimpleError(
+                "WRONGTYPE Operation against a key holding the wrong kind of value".to_string()
+            )
+        );
+    }
+
+    // decr
+    #[test]
+    fn test_decr_missing_key_returns_minus_one() {
+        let ex = executor();
+        assert_eq!(ex.decr("a"), RespValue::Integer(-1));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("-1".to_string())));
+    }
+
+    #[test]
+    fn test_decr_decrements_existing_value() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.decr("a"), RespValue::Integer(9));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("9".to_string())));
+    }
+
+    #[test]
+    fn test_decr_repeated_calls_accumulate() {
+        let ex = executor();
+        assert_eq!(ex.decr("a"), RespValue::Integer(-1));
+        assert_eq!(ex.decr("a"), RespValue::Integer(-2));
+        assert_eq!(ex.decr("a"), RespValue::Integer(-3));
+    }
+
+    #[test]
+    fn test_decr_positive_value_can_reach_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "1");
+        assert_eq!(ex.decr("a"), RespValue::Integer(0));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
+    fn test_decr_result_is_readable_with_get() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.decr("a"), RespValue::Integer(9));
+        assert_eq!(ex.get("a"), bulk("9"));
+    }
+
+    #[test]
+    fn test_decr_preserves_ttl() {
+        let ex = executor();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        ex.store.set_string("a", "10");
+        ex.store.set_ttl("a", deadline);
+        assert_eq!(ex.decr("a"), RespValue::Integer(9));
+        assert_eq!(ex.store.get_ttl("a"), Some(deadline));
+    }
+
+    #[test]
+    fn test_decr_expired_key_restarts_from_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        ex.store
+            .set_ttl("a", Instant::now() - Duration::from_secs(1));
+        assert_eq!(ex.decr("a"), RespValue::Integer(-1));
+        assert_eq!(ex.store.get_ttl("a"), None);
+    }
+
+    #[test]
+    fn test_decr_returns_not_an_integer_error_on_non_numeric_value() {
+        let ex = executor();
+        ex.store.set_string("a", "hello");
+        assert_eq!(
+            ex.decr("a"),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+        assert_eq!(ex.store.get_string("a"), Ok(Some("hello".to_string())));
+    }
+
+    #[test]
+    fn test_decr_returns_not_an_integer_error_on_out_of_range_value() {
+        let ex = executor();
+        ex.store.set_string("a", "9223372036854775808");
+        assert_eq!(
+            ex.decr("a"),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+        assert_eq!(
+            ex.store.get_string("a"),
+            Ok(Some("9223372036854775808".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_decr_returns_overflow_error_on_min_value() {
+        let ex = executor();
+        ex.store.set_string("a", "-9223372036854775808");
+        assert_eq!(
+            ex.decr("a"),
+            RespValue::SimpleError("ERR increment or decrement would overflow".to_string())
+        );
+        assert_eq!(
+            ex.store.get_string("a"),
+            Ok(Some("-9223372036854775808".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_decr_returns_wrongtype_on_non_string_key() {
+        let ex = executor();
+        ex.sadd("set", &keys(&["x"]));
+        assert_eq!(
+            ex.decr("set"),
             RespValue::SimpleError(
                 "WRONGTYPE Operation against a key holding the wrong kind of value".to_string()
             )

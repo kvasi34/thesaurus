@@ -443,6 +443,68 @@ mod tests {
     }
 
     #[test]
+    fn test_sync_store_replays_decr() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appendonly.aof");
+        write_aof(
+            &path,
+            &[
+                &["SET", "counter", "10"],
+                &["DECR", "counter"],
+                &["DECR", "counter"],
+            ],
+        );
+
+        let store = Store::new();
+        sync_store_with_aof(
+            true,
+            dir.path().to_str().unwrap(),
+            "appendonly.aof",
+            Executor::new(store.clone(), false),
+        )
+        .unwrap();
+
+        assert_eq!(store.get_string("counter"), Ok(Some("8".to_string())));
+    }
+
+    #[test]
+    fn test_sync_store_replays_decr_on_missing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appendonly.aof");
+        write_aof(&path, &[&["DECR", "fresh"]]);
+
+        let store = Store::new();
+        sync_store_with_aof(
+            true,
+            dir.path().to_str().unwrap(),
+            "appendonly.aof",
+            Executor::new(store.clone(), false),
+        )
+        .unwrap();
+
+        assert_eq!(store.get_string("fresh"), Ok(Some("-1".to_string())));
+    }
+
+    #[test]
+    fn test_sync_store_replays_decr_reaching_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appendonly.aof");
+        // The handler must log a DECR that returns 0, otherwise replay would leave "1"
+        write_aof(&path, &[&["SET", "k", "1"], &["DECR", "k"]]);
+
+        let store = Store::new();
+        sync_store_with_aof(
+            true,
+            dir.path().to_str().unwrap(),
+            "appendonly.aof",
+            Executor::new(store.clone(), false),
+        )
+        .unwrap();
+
+        assert_eq!(store.get_string("k"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
     fn test_sync_store_disabled_skips() {
         let store = Store::new();
         // enabled=false: should not attempt to open any file

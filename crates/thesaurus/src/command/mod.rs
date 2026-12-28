@@ -62,6 +62,8 @@ pub enum Command {
     StrLen { key: String },
     /// Increments the number stored at key by one.
     Incr { key: String },
+    /// Decrements the number stored at key by one.
+    Decr { key: String },
     /// Prepends one or more elements to a list, creating the key if it does not exist.
     LPush { key: String, elements: Vec<String> },
     /// Appends one or more elements to a list, creating the key if it does not exist.
@@ -186,6 +188,7 @@ impl Command {
             "MSET" => Command::parse_mset_command(args),
             "STRLEN" => Command::parse_key_command(args, |key| Command::StrLen { key }),
             "INCR" => Command::parse_key_command(args, |key| Command::Incr { key }),
+            "DECR" => Command::parse_key_command(args, |key| Command::Decr { key }),
             "LPUSH" => Command::parse_key_with_elements_command(args, |key, elements| {
                 Command::LPush { key, elements }
             }),
@@ -253,6 +256,7 @@ impl Command {
                 | Command::GetDel { .. }
                 | Command::MSet { .. }
                 | Command::Incr { .. }
+                | Command::Decr { .. }
                 | Command::LPush { .. }
                 | Command::RPush { .. }
                 | Command::LPushX { .. }
@@ -275,7 +279,7 @@ impl Command {
     /// Returns `true` if an `Integer(0)` reply from this command means the store was left unchanged
     /// (e.g. DEL or EXPIRE on a missing key), so the command does not need to be appended to the AOF log.
     ///
-    /// This is an allowlist: commands not listed here, such as INCR, where 0 is a real result,
+    /// This is an allowlist: commands not listed here, such as INCR and DECR, where 0 is a real result,
     /// are always appended on success.
     pub fn is_noop_on_zero_reply(&self) -> bool {
         matches!(
@@ -763,6 +767,41 @@ mod tests {
     #[test]
     fn test_from_resp2_incr_wrong_arity() {
         let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR", "foo", "bar"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 2,
+                got: 3
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decr() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECR", "foo"]));
+        assert_eq!(
+            cmd.unwrap(),
+            Command::Decr {
+                key: "foo".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decr_missing_key() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECR"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 2,
+                got: 1
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decr_wrong_arity() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECR", "foo", "bar"]));
         assert_eq!(
             cmd.err().unwrap(),
             HandlerError::WrongArity {
@@ -1894,6 +1933,12 @@ mod tests {
     #[test]
     fn test_is_noop_on_zero_reply_false_for_incr() {
         let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR", "k"])).unwrap();
+        assert!(!cmd.is_noop_on_zero_reply());
+    }
+
+    #[test]
+    fn test_is_noop_on_zero_reply_false_for_decr() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECR", "k"])).unwrap();
         assert!(!cmd.is_noop_on_zero_reply());
     }
 
