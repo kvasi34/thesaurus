@@ -9,7 +9,6 @@ members = [
 readme = "README.md"
 authors = ["Konstantinos Vasilopoulos <costasvas34@gmail.com>"]
 edition = "2024"
-homepage = "https://github.com/kvasi34/thesaurus"
 keywords = ["redis", "key-value", "database", "in-memory", "async"]
 license = "GPL-3.0-only"
 repository = "https://github.com/kvasi34/thesaurus"

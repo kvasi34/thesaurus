@@ -169,9 +169,11 @@ impl Command {
         }
 
         // Parse the key-value pairs into a `Vec<(String, String)>`
-        let items = args[1..]
-            .chunks_exact(2)
-            .map(|pair| match (&pair[0], &pair[1]) {
+        // The arity check above guarantees an even number of arguments, so the remainder is empty
+        let (pairs, _) = args[1..].as_chunks::<2>();
+        let items = pairs
+            .iter()
+            .map(|[key, value]| match (key, value) {
                 (RespValue::BulkString(Some(k)), RespValue::BulkString(Some(v))) => {
                     (k.clone(), v.clone())
                 }
