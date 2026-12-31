@@ -1,4 +1,5 @@
 use crate::errors::HandlerError;
+use crate::integer::parse_i64_strict;
 use crate::resp2::RespValue;
 
 use super::Command;
@@ -182,5 +183,29 @@ impl Command {
             .collect();
 
         Ok(Command::MSet { items })
+    }
+
+    /// Helper function to parse the arguments of the INCRBY and DECRBY commands, which take a `key`
+    /// and a 64-bit signed integer argument, into the `Command` struct.
+    pub(super) fn parse_incr_by_command(
+        args: &[RespValue],
+        make_cmd: fn(String, i64) -> Command,
+    ) -> Result<Self, HandlerError> {
+        super::check_arity(args, 3)?;
+
+        let key = match &args[1] {
+            RespValue::BulkString(Some(s)) => s.clone(),
+            _ => unreachable!(),
+        };
+
+        // Same strict rules as stored values: "+5", "007" and " 5" are rejected, like in Redis
+        let value = match &args[2] {
+            RespValue::BulkString(Some(s)) => {
+                parse_i64_strict(s.as_bytes()).ok_or(HandlerError::NotAnIntegerOrOutOfRange)?
+            }
+            _ => unreachable!(),
+        };
+
+        Ok(make_cmd(key, value))
     }
 }

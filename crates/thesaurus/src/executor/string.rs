@@ -140,6 +140,29 @@ impl Executor {
         }
     }
 
+    pub(super) fn incr(&self, key: &str) -> RespValue {
+        self.incr_by(key, 1)
+    }
+
+    pub(super) fn decr(&self, key: &str) -> RespValue {
+        self.incr_by(key, -1)
+    }
+
+    pub(super) fn incr_by(&self, key: &str, increment: i64) -> RespValue {
+        match self.store.incr_by(key, increment) {
+            Ok(n) => RespValue::Integer(n),
+            Err(e) => RespValue::SimpleError(e.to_string()),
+        }
+    }
+
+    pub(super) fn decr_by(&self, key: &str, decrement: i64) -> RespValue {
+        // Negating i64::MIN overflows; like Redis, reject it before looking at the key
+        let Some(delta) = decrement.checked_neg() else {
+            return RespValue::SimpleError("ERR decrement would overflow".to_string());
+        };
+        self.incr_by(key, delta)
+    }
+
     pub(super) fn digest(&self, key: &str) -> RespValue {
         match self.store.get_string(key) {
             Ok(Some(s)) => RespValue::BulkString(Some(format!("{:016x}", Self::digest_value(&s)))),
@@ -332,5 +355,456 @@ mod tests {
         let ex = executor();
         ex.sadd("set", &keys(&["x"]));
         assert!(matches!(ex.strlen("set"), RespValue::SimpleError(_)));
+    }
+
+    // incr
+    #[test]
+    fn test_incr_missing_key_returns_one() {
+        let ex = executor();
+        assert_eq!(ex.incr("a"), RespValue::Integer(1));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("1".to_string())));
+    }
+
+    #[test]
+    fn test_incr_increments_existing_value() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.incr("a"), RespValue::Integer(11));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("11".to_string())));
+    }
+
+    #[test]
+    fn test_incr_repeated_calls_accumulate() {
+        let ex = executor();
+        assert_eq!(ex.incr("a"), RespValue::Integer(1));
+        assert_eq!(ex.incr("a"), RespValue::Integer(2));
+        assert_eq!(ex.incr("a"), RespValue::Integer(3));
+    }
+
+    #[test]
+    fn test_incr_negative_value_can_reach_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "-1");
+        assert_eq!(ex.incr("a"), RespValue::Integer(0));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
+    fn test_incr_result_is_readable_with_get() {
+        let ex = executor();
+        ex.store.set_string("a", "41");
+        assert_eq!(ex.incr("a"), RespValue::Integer(42));
+        assert_eq!(ex.get("a"), bulk("42"));
+    }
+
+    #[test]
+    fn test_incr_preserves_ttl() {
+        let ex = executor();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        ex.store.set_string("a", "10");
+        ex.store.set_ttl("a", deadline);
+        assert_eq!(ex.incr("a"), RespValue::Integer(11));
+        assert_eq!(ex.store.get_ttl("a"), Some(deadline));
+    }
+
+    #[test]
+    fn test_incr_expired_key_restarts_from_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        ex.store
+            .set_ttl("a", Instant::now() - Duration::from_secs(1));
+        assert_eq!(ex.incr("a"), RespValue::Integer(1));
+        assert_eq!(ex.store.get_ttl("a"), None);
+    }
+
+    #[test]
+    fn test_incr_returns_not_an_integer_error_on_non_numeric_value() {
+        let ex = executor();
+        ex.store.set_string("a", "hello");
+        assert_eq!(
+            ex.incr("a"),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+        assert_eq!(ex.store.get_string("a"), Ok(Some("hello".to_string())));
+    }
+
+    #[test]
+    fn test_incr_returns_not_an_integer_error_on_out_of_range_value() {
+        let ex = executor();
+        ex.store.set_string("a", "9223372036854775808");
+        assert_eq!(
+            ex.incr("a"),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+    }
+
+    #[test]
+    fn test_incr_returns_overflow_error_on_max_value() {
+        let ex = executor();
+        ex.store.set_string("a", "9223372036854775807");
+        assert_eq!(
+            ex.incr("a"),
+            RespValue::SimpleError("ERR increment or decrement would overflow".to_string())
+        );
+        assert_eq!(
+            ex.store.get_string("a"),
+            Ok(Some("9223372036854775807".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_incr_returns_wrongtype_on_non_string_key() {
+        let ex = executor();
+        ex.sadd("set", &keys(&["x"]));
+        assert_eq!(
+            ex.incr("set"),
+            RespValue::SimpleError(
+                "WRONGTYPE Operation against a key holding the wrong kind of value".to_string()
+            )
+        );
+    }
+
+    // decr
+    #[test]
+    fn test_decr_missing_key_returns_minus_one() {
+        let ex = executor();
+        assert_eq!(ex.decr("a"), RespValue::Integer(-1));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("-1".to_string())));
+    }
+
+    #[test]
+    fn test_decr_decrements_existing_value() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.decr("a"), RespValue::Integer(9));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("9".to_string())));
+    }
+
+    #[test]
+    fn test_decr_repeated_calls_accumulate() {
+        let ex = executor();
+        assert_eq!(ex.decr("a"), RespValue::Integer(-1));
+        assert_eq!(ex.decr("a"), RespValue::Integer(-2));
+        assert_eq!(ex.decr("a"), RespValue::Integer(-3));
+    }
+
+    #[test]
+    fn test_decr_positive_value_can_reach_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "1");
+        assert_eq!(ex.decr("a"), RespValue::Integer(0));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
+    fn test_decr_result_is_readable_with_get() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.decr("a"), RespValue::Integer(9));
+        assert_eq!(ex.get("a"), bulk("9"));
+    }
+
+    #[test]
+    fn test_decr_preserves_ttl() {
+        let ex = executor();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        ex.store.set_string("a", "10");
+        ex.store.set_ttl("a", deadline);
+        assert_eq!(ex.decr("a"), RespValue::Integer(9));
+        assert_eq!(ex.store.get_ttl("a"), Some(deadline));
+    }
+
+    #[test]
+    fn test_decr_expired_key_restarts_from_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        ex.store
+            .set_ttl("a", Instant::now() - Duration::from_secs(1));
+        assert_eq!(ex.decr("a"), RespValue::Integer(-1));
+        assert_eq!(ex.store.get_ttl("a"), None);
+    }
+
+    #[test]
+    fn test_decr_returns_not_an_integer_error_on_non_numeric_value() {
+        let ex = executor();
+        ex.store.set_string("a", "hello");
+        assert_eq!(
+            ex.decr("a"),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+        assert_eq!(ex.store.get_string("a"), Ok(Some("hello".to_string())));
+    }
+
+    #[test]
+    fn test_decr_returns_not_an_integer_error_on_out_of_range_value() {
+        let ex = executor();
+        ex.store.set_string("a", "9223372036854775808");
+        assert_eq!(
+            ex.decr("a"),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+        assert_eq!(
+            ex.store.get_string("a"),
+            Ok(Some("9223372036854775808".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_decr_returns_overflow_error_on_min_value() {
+        let ex = executor();
+        ex.store.set_string("a", "-9223372036854775808");
+        assert_eq!(
+            ex.decr("a"),
+            RespValue::SimpleError("ERR increment or decrement would overflow".to_string())
+        );
+        assert_eq!(
+            ex.store.get_string("a"),
+            Ok(Some("-9223372036854775808".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_decr_returns_wrongtype_on_non_string_key() {
+        let ex = executor();
+        ex.sadd("set", &keys(&["x"]));
+        assert_eq!(
+            ex.decr("set"),
+            RespValue::SimpleError(
+                "WRONGTYPE Operation against a key holding the wrong kind of value".to_string()
+            )
+        );
+    }
+
+    // incr_by
+    #[test]
+    fn test_incr_by_missing_key_returns_increment() {
+        let ex = executor();
+        assert_eq!(ex.incr_by("a", 5), RespValue::Integer(5));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("5".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_increments_existing_value() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.incr_by("a", 5), RespValue::Integer(15));
+        assert_eq!(ex.get("a"), bulk("15"));
+    }
+
+    #[test]
+    fn test_incr_by_negative_increment_subtracts() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.incr_by("a", -3), RespValue::Integer(7));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("7".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_zero_returns_current_value() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.incr_by("a", 0), RespValue::Integer(10));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("10".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_can_reach_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "5");
+        assert_eq!(ex.incr_by("a", -5), RespValue::Integer(0));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_preserves_ttl() {
+        let ex = executor();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        ex.store.set_string("a", "10");
+        ex.store.set_ttl("a", deadline);
+        assert_eq!(ex.incr_by("a", 5), RespValue::Integer(15));
+        assert_eq!(ex.store.get_ttl("a"), Some(deadline));
+    }
+
+    #[test]
+    fn test_incr_by_expired_key_restarts_from_increment() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        ex.store
+            .set_ttl("a", Instant::now() - Duration::from_secs(1));
+        assert_eq!(ex.incr_by("a", 5), RespValue::Integer(5));
+        assert_eq!(ex.store.get_ttl("a"), None);
+    }
+
+    #[test]
+    fn test_incr_by_returns_not_an_integer_error_on_non_numeric_value() {
+        let ex = executor();
+        ex.store.set_string("a", "hello");
+        assert_eq!(
+            ex.incr_by("a", 5),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+        assert_eq!(ex.store.get_string("a"), Ok(Some("hello".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_returns_not_an_integer_error_on_out_of_range_value() {
+        let ex = executor();
+        ex.store.set_string("a", "9223372036854775808");
+        assert_eq!(
+            ex.incr_by("a", 5),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+        assert_eq!(
+            ex.store.get_string("a"),
+            Ok(Some("9223372036854775808".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_incr_by_returns_overflow_error_and_leaves_value_unchanged() {
+        let ex = executor();
+        ex.store.set_string("a", "9223372036854775800");
+        assert_eq!(
+            ex.incr_by("a", 100),
+            RespValue::SimpleError("ERR increment or decrement would overflow".to_string())
+        );
+        assert_eq!(
+            ex.store.get_string("a"),
+            Ok(Some("9223372036854775800".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_incr_by_negative_increment_returns_overflow_error_at_min_value() {
+        let ex = executor();
+        ex.store.set_string("a", "-9223372036854775808");
+        assert_eq!(
+            ex.incr_by("a", -1),
+            RespValue::SimpleError("ERR increment or decrement would overflow".to_string())
+        );
+        assert_eq!(
+            ex.store.get_string("a"),
+            Ok(Some("-9223372036854775808".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_incr_by_returns_wrongtype_on_non_string_key() {
+        let ex = executor();
+        ex.sadd("set", &keys(&["x"]));
+        assert_eq!(
+            ex.incr_by("set", 5),
+            RespValue::SimpleError(
+                "WRONGTYPE Operation against a key holding the wrong kind of value".to_string()
+            )
+        );
+    }
+
+    // decr_by
+    #[test]
+    fn test_decr_by_missing_key_returns_negated_decrement() {
+        let ex = executor();
+        assert_eq!(ex.decr_by("a", 3), RespValue::Integer(-3));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("-3".to_string())));
+    }
+
+    #[test]
+    fn test_decr_by_decrements_existing_value() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.decr_by("a", 3), RespValue::Integer(7));
+        assert_eq!(ex.get("a"), bulk("7"));
+    }
+
+    #[test]
+    fn test_decr_by_negative_decrement_adds() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(ex.decr_by("a", -5), RespValue::Integer(15));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("15".to_string())));
+    }
+
+    #[test]
+    fn test_decr_by_can_reach_zero() {
+        let ex = executor();
+        ex.store.set_string("a", "5");
+        assert_eq!(ex.decr_by("a", 5), RespValue::Integer(0));
+        assert_eq!(ex.store.get_string("a"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
+    fn test_decr_by_preserves_ttl() {
+        let ex = executor();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        ex.store.set_string("a", "10");
+        ex.store.set_ttl("a", deadline);
+        assert_eq!(ex.decr_by("a", 3), RespValue::Integer(7));
+        assert_eq!(ex.store.get_ttl("a"), Some(deadline));
+    }
+
+    #[test]
+    fn test_decr_by_returns_not_an_integer_error_on_non_numeric_value() {
+        let ex = executor();
+        ex.store.set_string("a", "hello");
+        assert_eq!(
+            ex.decr_by("a", 3),
+            RespValue::SimpleError("ERR value is not an integer or out of range".to_string())
+        );
+        assert_eq!(ex.store.get_string("a"), Ok(Some("hello".to_string())));
+    }
+
+    #[test]
+    fn test_decr_by_returns_overflow_error_and_leaves_value_unchanged() {
+        let ex = executor();
+        ex.store.set_string("a", "-2");
+        assert_eq!(
+            ex.decr_by("a", i64::MAX),
+            RespValue::SimpleError("ERR increment or decrement would overflow".to_string())
+        );
+        assert_eq!(ex.store.get_string("a"), Ok(Some("-2".to_string())));
+    }
+
+    #[test]
+    fn test_decr_by_returns_wrongtype_on_non_string_key() {
+        let ex = executor();
+        ex.sadd("set", &keys(&["x"]));
+        assert_eq!(
+            ex.decr_by("set", 3),
+            RespValue::SimpleError(
+                "WRONGTYPE Operation against a key holding the wrong kind of value".to_string()
+            )
+        );
+    }
+
+    #[test]
+    fn test_decr_by_min_value_returns_decrement_overflow_without_creating_key() {
+        let ex = executor();
+        assert_eq!(
+            ex.decr_by("a", i64::MIN),
+            RespValue::SimpleError("ERR decrement would overflow".to_string())
+        );
+        assert_eq!(ex.store.get_string("a"), Ok(None));
+    }
+
+    #[test]
+    fn test_decr_by_min_value_returns_decrement_overflow_on_existing_key() {
+        let ex = executor();
+        ex.store.set_string("a", "10");
+        assert_eq!(
+            ex.decr_by("a", i64::MIN),
+            RespValue::SimpleError("ERR decrement would overflow".to_string())
+        );
+        assert_eq!(ex.store.get_string("a"), Ok(Some("10".to_string())));
+    }
+
+    #[test]
+    fn test_decr_by_min_value_is_checked_before_key_type() {
+        let ex = executor();
+        ex.sadd("set", &keys(&["x"]));
+        // Like Redis, the decrement is rejected before the key is looked up, so no WRONGTYPE
+        assert_eq!(
+            ex.decr_by("set", i64::MIN),
+            RespValue::SimpleError("ERR decrement would overflow".to_string())
+        );
     }
 }

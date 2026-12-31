@@ -35,17 +35,17 @@ pub enum FlushMode {
 /// Command parsed from raw TCP client input.
 #[derive(Debug, PartialEq)]
 pub enum Command {
-    /// Ping the server to check if it is alive.
+    /// Pings the server to check if it is alive.
     Ping { message: Option<String> },
-    /// Get the value for a key.
+    /// Gets the value for a key.
     Get { key: String },
-    /// Set a key-value pair.
+    /// Sets a key-value pair.
     Set {
         key: String,
         value: String,
         condition: Option<SetCondition>,
         expiry: Option<SetExpiry>,
-        /// Return the previous value as part of the SET response.
+        /// Returns the previous value as part of the SET response.
         get: bool,
     },
     /// Deletes a key-value pair.
@@ -60,6 +60,14 @@ pub enum Command {
     MSet { items: Vec<(String, String)> },
     /// Returns the length of the string value stored at key.
     StrLen { key: String },
+    /// Increments the number stored at key by one.
+    Incr { key: String },
+    /// Decrements the number stored at key by one.
+    Decr { key: String },
+    /// Increments the number stored at key by `increment`.
+    IncrBy { key: String, increment: i64 },
+    /// Decrements the number stored at key by `decrement`.
+    DecrBy { key: String, decrement: i64 },
     /// Prepends one or more elements to a list, creating the key if it does not exist.
     LPush { key: String, elements: Vec<String> },
     /// Appends one or more elements to a list, creating the key if it does not exist.
@@ -183,6 +191,16 @@ impl Command {
             "MGET" => Command::parse_keys_command(args, |keys| Command::MGet { keys }),
             "MSET" => Command::parse_mset_command(args),
             "STRLEN" => Command::parse_key_command(args, |key| Command::StrLen { key }),
+            "INCR" => Command::parse_key_command(args, |key| Command::Incr { key }),
+            "DECR" => Command::parse_key_command(args, |key| Command::Decr { key }),
+            "INCRBY" => Command::parse_incr_by_command(args, |key, increment| Command::IncrBy {
+                key,
+                increment,
+            }),
+            "DECRBY" => Command::parse_incr_by_command(args, |key, decrement| Command::DecrBy {
+                key,
+                decrement,
+            }),
             "LPUSH" => Command::parse_key_with_elements_command(args, |key, elements| {
                 Command::LPush { key, elements }
             }),
@@ -249,6 +267,10 @@ impl Command {
                 | Command::Delete { .. }
                 | Command::GetDel { .. }
                 | Command::MSet { .. }
+                | Command::Incr { .. }
+                | Command::Decr { .. }
+                | Command::IncrBy { .. }
+                | Command::DecrBy { .. }
                 | Command::LPush { .. }
                 | Command::RPush { .. }
                 | Command::LPushX { .. }
@@ -265,6 +287,28 @@ impl Command {
                 | Command::ExpireAt { .. }
                 | Command::PExpireAt { .. }
                 | Command::FlushDb { .. }
+        )
+    }
+
+    /// Returns `true` if an `Integer(0)` reply from this command means the store was left unchanged
+    /// (e.g. DEL or EXPIRE on a missing key), so the command does not need to be appended to the AOF log.
+    ///
+    /// This is an allowlist: commands not listed here, such as INCR and DECR, where 0 is a real result,
+    /// are always appended on success.
+    pub fn is_noop_on_zero_reply(&self) -> bool {
+        matches!(
+            self,
+            Command::Delete { .. }
+                | Command::LPushX { .. }
+                | Command::RPushX { .. }
+                | Command::SAdd { .. }
+                | Command::SMove { .. }
+                | Command::SRem { .. }
+                | Command::Persist { .. }
+                | Command::Expire { .. }
+                | Command::PExpire { .. }
+                | Command::ExpireAt { .. }
+                | Command::PExpireAt { .. }
         )
     }
 
@@ -709,6 +753,211 @@ mod tests {
                 got: 3
             }
         );
+    }
+
+    #[test]
+    fn test_from_resp2_incr() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR", "foo"]));
+        assert_eq!(
+            cmd.unwrap(),
+            Command::Incr {
+                key: "foo".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incr_missing_key() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 2,
+                got: 1
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incr_wrong_arity() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR", "foo", "bar"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 2,
+                got: 3
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decr() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECR", "foo"]));
+        assert_eq!(
+            cmd.unwrap(),
+            Command::Decr {
+                key: "foo".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decr_missing_key() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECR"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 2,
+                got: 1
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decr_wrong_arity() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECR", "foo", "bar"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 2,
+                got: 3
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incrby() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo", "5"]));
+        assert_eq!(
+            cmd.unwrap(),
+            Command::IncrBy {
+                key: "foo".to_string(),
+                increment: 5
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incrby_accepts_negative_and_i64_bounds() {
+        for (arg, expected) in [
+            ("-5", -5),
+            ("9223372036854775807", i64::MAX),
+            ("-9223372036854775808", i64::MIN),
+        ] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo", arg]));
+            assert_eq!(
+                cmd.unwrap(),
+                Command::IncrBy {
+                    key: "foo".to_string(),
+                    increment: expected
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_resp2_incrby_missing_increment() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 3,
+                got: 2
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incrby_wrong_arity() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo", "1", "2"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 3,
+                got: 4
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incrby_rejects_invalid_increment() {
+        for arg in ["abc", "+5", "007", " 5", "1.5", "9223372036854775808"] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo", arg]));
+            assert_eq!(
+                cmd.err().unwrap(),
+                HandlerError::NotAnIntegerOrOutOfRange,
+                "{:?} should be rejected",
+                arg
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_resp2_decrby() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo", "3"]));
+        assert_eq!(
+            cmd.unwrap(),
+            Command::DecrBy {
+                key: "foo".to_string(),
+                decrement: 3
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decrby_accepts_negative_and_i64_bounds() {
+        // i64::MIN parses here; DECRBY rejects it later, when it would be negated
+        for (arg, expected) in [
+            ("-3", -3),
+            ("9223372036854775807", i64::MAX),
+            ("-9223372036854775808", i64::MIN),
+        ] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo", arg]));
+            assert_eq!(
+                cmd.unwrap(),
+                Command::DecrBy {
+                    key: "foo".to_string(),
+                    decrement: expected
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_resp2_decrby_missing_decrement() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 3,
+                got: 2
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decrby_wrong_arity() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo", "1", "2"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 3,
+                got: 4
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decrby_rejects_invalid_decrement() {
+        for arg in ["abc", "+5", "007", " 5", "1.5", "9223372036854775808"] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo", arg]));
+            assert_eq!(
+                cmd.err().unwrap(),
+                HandlerError::NotAnIntegerOrOutOfRange,
+                "{:?} should be rejected",
+                arg
+            );
+        }
     }
 
     #[test]
@@ -1803,5 +2052,71 @@ mod tests {
                 got: 3
             }
         );
+    }
+
+    // is_noop_on_zero_reply
+    #[test]
+    fn test_is_noop_on_zero_reply_for_commands_where_zero_means_unchanged() {
+        for args in [
+            &["DEL", "k"][..],
+            &["LPUSHX", "k", "v"],
+            &["RPUSHX", "k", "v"],
+            &["SADD", "k", "m"],
+            &["SMOVE", "src", "dst", "m"],
+            &["SREM", "k", "m"],
+            &["PERSIST", "k"],
+            &["EXPIRE", "k", "60"],
+            &["PEXPIRE", "k", "60000"],
+            &["EXPIREAT", "k", "4102444800"],
+            &["PEXPIREAT", "k", "4102444800000"],
+        ] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(args)).unwrap();
+            assert!(
+                cmd.is_noop_on_zero_reply(),
+                "{} should be a no-op on 0",
+                args[0]
+            );
+        }
+    }
+
+    #[test]
+    fn test_is_noop_on_zero_reply_false_for_incr() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCR", "k"])).unwrap();
+        assert!(!cmd.is_noop_on_zero_reply());
+    }
+
+    #[test]
+    fn test_is_noop_on_zero_reply_false_for_decr() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECR", "k"])).unwrap();
+        assert!(!cmd.is_noop_on_zero_reply());
+    }
+
+    #[test]
+    fn test_is_noop_on_zero_reply_false_for_incrby_and_decrby() {
+        for args in [&["INCRBY", "k", "5"][..], &["DECRBY", "k", "5"]] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(args)).unwrap();
+            assert!(
+                !cmd.is_noop_on_zero_reply(),
+                "{} should not be a no-op on 0",
+                args[0]
+            );
+        }
+    }
+
+    #[test]
+    fn test_is_noop_on_zero_reply_false_for_commands_without_zero_reply() {
+        for args in [
+            &["SET", "k", "v"][..],
+            &["LPUSH", "k", "v"],
+            &["FLUSHDB"],
+            &["GET", "k"],
+        ] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(args)).unwrap();
+            assert!(
+                !cmd.is_noop_on_zero_reply(),
+                "{} should not be a no-op on 0",
+                args[0]
+            );
+        }
     }
 }

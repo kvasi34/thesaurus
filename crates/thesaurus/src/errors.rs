@@ -46,6 +46,8 @@ pub enum HandlerError {
     WrongArity { expected: u8, got: u8 },
     /// The received command does not contain an integer.
     NotAnInteger(String),
+    /// The command's integer argument is not a valid 64-bit signed integer.
+    NotAnIntegerOrOutOfRange,
     /// The database index provided to SELECT is out of range.
     DbIndexOutOfRange,
     /// The command was called with an unrecognised option or argument.
@@ -69,6 +71,9 @@ impl fmt::Display for HandlerError {
                 expected, got
             ),
             Self::NotAnInteger(s) => write!(f, "not an integer: '{}'", s),
+            Self::NotAnIntegerOrOutOfRange => {
+                write!(f, "ERR value is not an integer or out of range")
+            }
             Self::DbIndexOutOfRange => write!(f, "ERR DB index is out of range"),
             Self::SyntaxError => write!(f, "ERR syntax error"),
         }
@@ -92,6 +97,10 @@ pub enum StoreError {
     OutOfIndex,
     /// The key does not match any key in the store.
     NoSuchKey,
+    /// The key is not an integer.
+    NotAnInteger,
+    /// Integer overflow.
+    Overflow,
 }
 
 impl fmt::Display for StoreError {
@@ -103,6 +112,8 @@ impl fmt::Display for StoreError {
             ),
             Self::OutOfIndex => write!(f, "ERR index out of range"),
             Self::NoSuchKey => write!(f, "ERR No such key"),
+            Self::NotAnInteger => write!(f, "ERR value is not an integer or out of range"),
+            Self::Overflow => write!(f, "ERR increment or decrement would overflow"),
         }
     }
 }

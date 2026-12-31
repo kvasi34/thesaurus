@@ -1,4 +1,5 @@
 use crate::errors::StoreError;
+use crate::integer::parse_i64_strict;
 
 use super::{Store, StoreValue};
 
@@ -26,6 +27,29 @@ impl Store {
             Some(StoreValue::Str(s)) => Ok(Some(s)),
             Some(_) => Err(StoreError::WrongType),
             None => Ok(None),
+        }
+    }
+
+    /// Increments the number stored at key by a certain value.
+    /// If the key does not exist, it is set to 0 before performing the operation.
+    pub fn incr_by(&self, key: &str, delta: i64) -> Result<i64, StoreError> {
+        let mut guard = self.inner.write().unwrap();
+        match guard.get_mut(key) {
+            Some(StoreValue::Str(s)) => {
+                let current = parse_i64_strict(s.as_bytes()).ok_or(StoreError::NotAnInteger)?;
+                let new = current.checked_add(delta).ok_or(StoreError::Overflow)?;
+                *s = new.to_string(); // in-place update
+                Ok(new)
+            }
+            Some(_) => Err(StoreError::WrongType),
+            None => {
+                // Missing or expired: drop any stale TTL so the new key doesn't inherit it
+                guard.expiry_index.remove(key);
+                guard
+                    .data
+                    .insert(key.to_string(), StoreValue::Str(delta.to_string()));
+                Ok(delta)
+            }
         }
     }
 
@@ -215,5 +239,135 @@ mod tests {
         store.mset(Vec::new());
         assert_eq!(store.get_string("a"), Ok(Some("1".to_string())));
         assert_eq!(store.size(), 1);
+    }
+
+    // incr_by
+    #[test]
+    fn test_incr_by_missing_key_starts_from_zero() {
+        let store = Store::new();
+        assert_eq!(store.incr_by("a", 1), Ok(1));
+        assert_eq!(store.get_string("a"), Ok(Some("1".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_missing_key_with_custom_delta() {
+        let store = Store::new();
+        assert_eq!(store.incr_by("a", -5), Ok(-5));
+        assert_eq!(store.get_string("a"), Ok(Some("-5".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_increments_existing_value() {
+        let store = Store::new();
+        store.set_string("a", "10");
+        assert_eq!(store.incr_by("a", 1), Ok(11));
+        assert_eq!(store.get_string("a"), Ok(Some("11".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_repeated_calls_accumulate() {
+        let store = Store::new();
+        assert_eq!(store.incr_by("a", 1), Ok(1));
+        assert_eq!(store.incr_by("a", 1), Ok(2));
+        assert_eq!(store.incr_by("a", 1), Ok(3));
+        assert_eq!(store.get_string("a"), Ok(Some("3".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_negative_delta_decrements() {
+        let store = Store::new();
+        store.set_string("a", "10");
+        assert_eq!(store.incr_by("a", -3), Ok(7));
+        assert_eq!(store.get_string("a"), Ok(Some("7".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_can_reach_zero() {
+        let store = Store::new();
+        store.set_string("a", "-1");
+        assert_eq!(store.incr_by("a", 1), Ok(0));
+        assert_eq!(store.get_string("a"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_preserves_existing_ttl() {
+        let store = Store::new();
+        let deadline = Instant::now() + Duration::from_secs(60);
+        store.set_string("a", "10");
+        store.set_ttl("a", deadline);
+        assert_eq!(store.incr_by("a", 1), Ok(11));
+        assert_eq!(store.get_ttl("a"), Some(deadline));
+    }
+
+    #[test]
+    fn test_incr_by_expired_key_restarts_without_ttl() {
+        let store = Store::new();
+        store.set_string("a", "10");
+        store.set_ttl("a", Instant::now() - Duration::from_secs(1));
+        assert_eq!(store.incr_by("a", 1), Ok(1));
+        assert_eq!(store.get_string("a"), Ok(Some("1".to_string())));
+        assert_eq!(store.get_ttl("a"), None);
+    }
+
+    #[test]
+    fn test_incr_by_non_integer_value_returns_not_an_integer() {
+        let store = Store::new();
+        store.set_string("a", "hello");
+        assert_eq!(store.incr_by("a", 1), Err(StoreError::NotAnInteger));
+        assert_eq!(store.get_string("a"), Ok(Some("hello".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_empty_value_returns_not_an_integer() {
+        let store = Store::new();
+        store.set_string("a", "");
+        assert_eq!(store.incr_by("a", 1), Err(StoreError::NotAnInteger));
+        assert_eq!(store.get_string("a"), Ok(Some("".to_string())));
+    }
+
+    #[test]
+    fn test_incr_by_non_strict_integer_returns_not_an_integer() {
+        let store = Store::new();
+        store.set_string("a", "+5");
+        store.set_string("b", "007");
+        assert_eq!(store.incr_by("a", 1), Err(StoreError::NotAnInteger));
+        assert_eq!(store.incr_by("b", 1), Err(StoreError::NotAnInteger));
+    }
+
+    #[test]
+    fn test_incr_by_out_of_range_value_returns_not_an_integer() {
+        let store = Store::new();
+        store.set_string("a", "9223372036854775808");
+        assert_eq!(store.incr_by("a", 1), Err(StoreError::NotAnInteger));
+    }
+
+    #[test]
+    fn test_incr_by_non_string_value_returns_wrong_type() {
+        let store = Store::new();
+        store.set("list", StoreValue::List(VecDeque::from(["x".to_string()])));
+        assert_eq!(store.incr_by("list", 1), Err(StoreError::WrongType));
+        assert_eq!(store.get_string("list"), Err(StoreError::WrongType));
+    }
+
+    #[test]
+    fn test_incr_by_overflow_leaves_value_unchanged() {
+        let store = Store::new();
+        store.set_string("a", "9223372036854775807");
+        assert_eq!(store.incr_by("a", 1), Err(StoreError::Overflow));
+        assert_eq!(
+            store.get_string("a"),
+            Ok(Some("9223372036854775807".to_string()))
+        );
+    }
+
+    #[test]
+    fn test_incr_by_underflow_leaves_value_unchanged() {
+        let store = Store::new();
+        store.set_string("a", "-9223372036854775808");
+        assert_eq!(store.incr_by("a", -1), Err(StoreError::Overflow));
+        assert_eq!(
+            store.get_string("a"),
+            Ok(Some("-9223372036854775808".to_string()))
+        );
     }
 }

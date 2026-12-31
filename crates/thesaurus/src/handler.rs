@@ -68,6 +68,9 @@ impl Handler {
             // Capture the write flag before cmd is consumed by the match statement below
             let is_write_cmd = cmd.as_ref().is_ok_and(|c| c.is_write());
 
+            // Capture whether an `Integer(0)` reply means "nothing changed" before cmd is consumed
+            let is_noop_on_zero_reply = cmd.as_ref().is_ok_and(|c| c.is_noop_on_zero_reply());
+
             // Capture relative-TTL commands before cmd is consumed; AOF persists them as PEXPIREAT.
             let expire_info = is_write_cmd.then(|| {
                 cmd.as_ref().ok().and_then(|c| match c {
@@ -100,7 +103,8 @@ impl Handler {
             // Call the AOF writer if the `appendonly` configuration is set to `on` and the command executed succesfully; no error
             if is_write_cmd
                 && !matches!(response, RespValue::SimpleError(_))
-                && !matches!(response, RespValue::Integer(0)) // DEL, EXPIRE and PERSIST return Integer(0) instead of SimpleError
+                // DEL, EXPIRE and PERSIST return Integer(0) instead of SimpleError; INCR can return a real 0
+                && !(is_noop_on_zero_reply && matches!(response, RespValue::Integer(0)))
                 && let Some(writer) = self.aof_writer.as_mut()
             {
                 // Re-encode the command before writing to the AOF
