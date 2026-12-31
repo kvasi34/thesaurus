@@ -708,7 +708,7 @@ dependencies = [
 
 [[package]]
 name = "thesaurus"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "clap",
  "config",
@@ -724,7 +724,7 @@ dependencies = [
 
 [[package]]
 name = "thesaurus-integration-suite"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "tempfile",
  "thesaurus",

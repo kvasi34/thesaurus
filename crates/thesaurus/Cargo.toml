@@ -1,6 +1,6 @@
 [package]
 name = "thesaurus"
-version = "0.1.0"
+version = "0.2.0"
 description = "Redis-compatible, async key-value store"
 edition.workspace = true
 authors.workspace = true
