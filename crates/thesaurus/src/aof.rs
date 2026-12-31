@@ -505,6 +505,108 @@ mod tests {
     }
 
     #[test]
+    fn test_sync_store_replays_incrby() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appendonly.aof");
+        write_aof(
+            &path,
+            &[
+                &["SET", "counter", "10"],
+                &["INCRBY", "counter", "5"],
+                &["INCRBY", "counter", "-3"],
+            ],
+        );
+
+        let store = Store::new();
+        sync_store_with_aof(
+            true,
+            dir.path().to_str().unwrap(),
+            "appendonly.aof",
+            Executor::new(store.clone(), false),
+        )
+        .unwrap();
+
+        assert_eq!(store.get_string("counter"), Ok(Some("12".to_string())));
+    }
+
+    #[test]
+    fn test_sync_store_replays_incrby_on_missing_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appendonly.aof");
+        write_aof(&path, &[&["INCRBY", "fresh", "7"]]);
+
+        let store = Store::new();
+        sync_store_with_aof(
+            true,
+            dir.path().to_str().unwrap(),
+            "appendonly.aof",
+            Executor::new(store.clone(), false),
+        )
+        .unwrap();
+
+        assert_eq!(store.get_string("fresh"), Ok(Some("7".to_string())));
+    }
+
+    #[test]
+    fn test_sync_store_replays_incrby_reaching_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appendonly.aof");
+        // The handler must log an INCRBY that returns 0, otherwise replay would leave "5"
+        write_aof(&path, &[&["SET", "k", "5"], &["INCRBY", "k", "-5"]]);
+
+        let store = Store::new();
+        sync_store_with_aof(
+            true,
+            dir.path().to_str().unwrap(),
+            "appendonly.aof",
+            Executor::new(store.clone(), false),
+        )
+        .unwrap();
+
+        assert_eq!(store.get_string("k"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
+    fn test_sync_store_replays_decrby() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appendonly.aof");
+        write_aof(
+            &path,
+            &[&["SET", "counter", "10"], &["DECRBY", "counter", "3"]],
+        );
+
+        let store = Store::new();
+        sync_store_with_aof(
+            true,
+            dir.path().to_str().unwrap(),
+            "appendonly.aof",
+            Executor::new(store.clone(), false),
+        )
+        .unwrap();
+
+        assert_eq!(store.get_string("counter"), Ok(Some("7".to_string())));
+    }
+
+    #[test]
+    fn test_sync_store_replays_decrby_reaching_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("appendonly.aof");
+        // The handler must log a DECRBY that returns 0, otherwise replay would leave "5"
+        write_aof(&path, &[&["SET", "k", "5"], &["DECRBY", "k", "5"]]);
+
+        let store = Store::new();
+        sync_store_with_aof(
+            true,
+            dir.path().to_str().unwrap(),
+            "appendonly.aof",
+            Executor::new(store.clone(), false),
+        )
+        .unwrap();
+
+        assert_eq!(store.get_string("k"), Ok(Some("0".to_string())));
+    }
+
+    #[test]
     fn test_sync_store_disabled_skips() {
         let store = Store::new();
         // enabled=false: should not attempt to open any file

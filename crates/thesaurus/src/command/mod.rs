@@ -64,6 +64,10 @@ pub enum Command {
     Incr { key: String },
     /// Decrements the number stored at key by one.
     Decr { key: String },
+    /// Increments the number stored at key by `increment`.
+    IncrBy { key: String, increment: i64 },
+    /// Decrements the number stored at key by `decrement`.
+    DecrBy { key: String, decrement: i64 },
     /// Prepends one or more elements to a list, creating the key if it does not exist.
     LPush { key: String, elements: Vec<String> },
     /// Appends one or more elements to a list, creating the key if it does not exist.
@@ -189,6 +193,14 @@ impl Command {
             "STRLEN" => Command::parse_key_command(args, |key| Command::StrLen { key }),
             "INCR" => Command::parse_key_command(args, |key| Command::Incr { key }),
             "DECR" => Command::parse_key_command(args, |key| Command::Decr { key }),
+            "INCRBY" => Command::parse_incr_by_command(args, |key, increment| Command::IncrBy {
+                key,
+                increment,
+            }),
+            "DECRBY" => Command::parse_incr_by_command(args, |key, decrement| Command::DecrBy {
+                key,
+                decrement,
+            }),
             "LPUSH" => Command::parse_key_with_elements_command(args, |key, elements| {
                 Command::LPush { key, elements }
             }),
@@ -257,6 +269,8 @@ impl Command {
                 | Command::MSet { .. }
                 | Command::Incr { .. }
                 | Command::Decr { .. }
+                | Command::IncrBy { .. }
+                | Command::DecrBy { .. }
                 | Command::LPush { .. }
                 | Command::RPush { .. }
                 | Command::LPushX { .. }
@@ -809,6 +823,141 @@ mod tests {
                 got: 3
             }
         );
+    }
+
+    #[test]
+    fn test_from_resp2_incrby() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo", "5"]));
+        assert_eq!(
+            cmd.unwrap(),
+            Command::IncrBy {
+                key: "foo".to_string(),
+                increment: 5
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incrby_accepts_negative_and_i64_bounds() {
+        for (arg, expected) in [
+            ("-5", -5),
+            ("9223372036854775807", i64::MAX),
+            ("-9223372036854775808", i64::MIN),
+        ] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo", arg]));
+            assert_eq!(
+                cmd.unwrap(),
+                Command::IncrBy {
+                    key: "foo".to_string(),
+                    increment: expected
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_resp2_incrby_missing_increment() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 3,
+                got: 2
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incrby_wrong_arity() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo", "1", "2"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 3,
+                got: 4
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_incrby_rejects_invalid_increment() {
+        for arg in ["abc", "+5", "007", " 5", "1.5", "9223372036854775808"] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(&["INCRBY", "foo", arg]));
+            assert_eq!(
+                cmd.err().unwrap(),
+                HandlerError::NotAnIntegerOrOutOfRange,
+                "{:?} should be rejected",
+                arg
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_resp2_decrby() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo", "3"]));
+        assert_eq!(
+            cmd.unwrap(),
+            Command::DecrBy {
+                key: "foo".to_string(),
+                decrement: 3
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decrby_accepts_negative_and_i64_bounds() {
+        // i64::MIN parses here; DECRBY rejects it later, when it would be negated
+        for (arg, expected) in [
+            ("-3", -3),
+            ("9223372036854775807", i64::MAX),
+            ("-9223372036854775808", i64::MIN),
+        ] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo", arg]));
+            assert_eq!(
+                cmd.unwrap(),
+                Command::DecrBy {
+                    key: "foo".to_string(),
+                    decrement: expected
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn test_from_resp2_decrby_missing_decrement() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 3,
+                got: 2
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decrby_wrong_arity() {
+        let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo", "1", "2"]));
+        assert_eq!(
+            cmd.err().unwrap(),
+            HandlerError::WrongArity {
+                expected: 3,
+                got: 4
+            }
+        );
+    }
+
+    #[test]
+    fn test_from_resp2_decrby_rejects_invalid_decrement() {
+        for arg in ["abc", "+5", "007", " 5", "1.5", "9223372036854775808"] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECRBY", "foo", arg]));
+            assert_eq!(
+                cmd.err().unwrap(),
+                HandlerError::NotAnIntegerOrOutOfRange,
+                "{:?} should be rejected",
+                arg
+            );
+        }
     }
 
     #[test]
@@ -1940,6 +2089,18 @@ mod tests {
     fn test_is_noop_on_zero_reply_false_for_decr() {
         let cmd = Command::from_resp2(&create_cmd_resp_msg(&["DECR", "k"])).unwrap();
         assert!(!cmd.is_noop_on_zero_reply());
+    }
+
+    #[test]
+    fn test_is_noop_on_zero_reply_false_for_incrby_and_decrby() {
+        for args in [&["INCRBY", "k", "5"][..], &["DECRBY", "k", "5"]] {
+            let cmd = Command::from_resp2(&create_cmd_resp_msg(args)).unwrap();
+            assert!(
+                !cmd.is_noop_on_zero_reply(),
+                "{} should not be a no-op on 0",
+                args[0]
+            );
+        }
     }
 
     #[test]

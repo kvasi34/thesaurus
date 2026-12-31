@@ -41,7 +41,7 @@ TCP bytes
 TCP bytes (response)
 ```
 
-For write commands (`SET`, `MSET`, `DEL`, `GETDEL`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `PERSIST`, `FLUSHDB`), the handler also appends the command to the AOF after a successful execution (see [AOF persistence](#aof-persistence) below).
+For write commands (those for which `Command::is_write()` returns `true`: `SET`, `MSET`, `DEL`, `GETDEL`, `INCR`, `DECR`, `INCRBY`, `DECRBY`, `LPUSH`, `RPUSH`, `LPUSHX`, `RPUSHX`, `LPOP`, `RPOP`, `SADD`, `SMOVE`, `SPOP`, `SREM`, `EXPIRE`, `PEXPIRE`, `EXPIREAT`, `PEXPIREAT`, `PERSIST`, `FLUSHDB`), the handler also appends the command to the AOF after a successful execution (see [AOF persistence](#aof-persistence) below).
 
 ### 1. RESP2 framing (`crates/thesaurus/src/resp2.rs`)
 
@@ -89,6 +89,8 @@ Command::Set { key: "foo", value: "bar", condition: None, expiry: None, get: fal
 AOF is opt-in (`appendonly = yes` in `config.ini`). When enabled:
 
 **Write path** — after a write command succeeds, `Handler` appends the RESP2-encoded command to an `AofWriter`. Relative-TTL commands are rewritten as `PEXPIREAT` with an absolute Unix millisecond deadline before being appended: `EXPIRE` (seconds → ms) and `PEXPIRE` (ms offset → absolute ms). This ensures replaying the file after a restart sets the correct remaining TTL rather than resetting the clock. `EXPIREAT` and `PEXPIREAT` are already absolute timestamps and are written verbatim.
+
+A command is not appended if it returned an error, or if it returned `Integer(0)` and `Command::is_noop_on_zero_reply()` is `true`. That allowlist (`DEL`, `LPUSHX`, `RPUSHX`, `SADD`, `SMOVE`, `SREM`, `PERSIST` and the `EXPIRE` family) covers commands whose `0` reply means nothing changed. Commands not on the list are always appended on success. This matters for `INCR`, `DECR`, `INCRBY` and `DECRBY`, where `0` is a real result (e.g. `SET k 1` then `DECR k`): skipping them would make replay restore the old value.
 
 **Startup replay** — before the TCP listener opens, `aof::sync_store_with_aof` reads the AOF with the sync `resp2::decode`, parses each entry via `Command::from_resp2`, and drives it through the same `Executor`. The store is fully restored before any client can connect.
 

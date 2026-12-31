@@ -56,6 +56,8 @@ impl Executor {
             Command::StrLen { key } => self.strlen(key),
             Command::Incr { key } => self.incr(key),
             Command::Decr { key } => self.decr(key),
+            Command::IncrBy { key, increment } => self.incr_by(key, *increment),
+            Command::DecrBy { key, decrement } => self.decr_by(key, *decrement),
             Command::LPush { key, elements } => self.lpush(key, elements),
             Command::RPush { key, elements } => self.rpush(key, elements),
             Command::LPushX { key, elements } => self.lpushx(key, elements),

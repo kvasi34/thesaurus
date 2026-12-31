@@ -14,8 +14,8 @@ Implementation status of every Redis 8.8 command, grouped by data type.
 | Command | Description | Implemented | Issue | Won't implement |
 |---------|-------------|:-----------:|:-----:|:---------------:|
 | `APPEND` | Appends a string to the value of a key | | | |
-| `DECR` | Decrements the integer value of a key by one | | ✓ | |
-| `DECRBY` | Decrements a number from the integer value of a key | | ✓ | |
+| `DECR` | Decrements the integer value of a key by one | ✓ | | |
+| `DECRBY` | Decrements a number from the integer value of a key | ✓ | | |
 | `DELEX` | Conditionally removes a key based on value or digest comparison | | | |
 | `DIGEST` | Returns the XXH3 hash digest of a string value | ✓ | | |
 | `GET` | Returns the string value of a key | ✓ | | |
@@ -23,8 +23,8 @@ Implementation status of every Redis 8.8 command, grouped by data type.
 | `GETEX` | Returns the string value of a key and optionally sets its expiration | | | |
 | `GETRANGE` | Returns a substring of the string stored at a key | | | |
 | `GETSET` | Returns the previous value after setting a new one | | | |
-| `INCR` | Increments the integer value of a key by one | | ✓ | |
-| `INCRBY` | Increments the integer value of a key by a number | | ✓ | |
+| `INCR` | Increments the integer value of a key by one | ✓ | | |
+| `INCRBY` | Increments the integer value of a key by a number | ✓ | | |
 | `INCRBYFLOAT` | Increments the floating point value of a key by a number | | | |
 | `INCREX` | Increments a key's value and sets its expiration | | | |
 | `LCS` | Finds the longest common substring | | | |
