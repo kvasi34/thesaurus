@@ -277,6 +277,7 @@ impl Command {
                 | Command::RPushX { .. }
                 | Command::LPop { .. }
                 | Command::RPop { .. }
+                | Command::LSet { .. }
                 | Command::SAdd { .. }
                 | Command::SMove { .. }
                 | Command::SPop { .. }
